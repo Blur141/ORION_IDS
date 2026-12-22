@@ -1,826 +1,410 @@
-import { useState, useEffect, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AreaChart,
-  Area,
-  BarChart,
-  Bar,
-  PieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-} from "recharts";
-import {
-  Shield,
-  ShieldAlert,
-  ShieldOff,
-  Activity,
-  Wifi,
-  WifiOff,
-  AlertTriangle,
-  Zap,
-  Eye,
-  Terminal,
-  Globe,
-  Server,
-  TrendingUp,
-  Clock,
-  ChevronRight,
-  Bell,
-  Database,
-  CheckCircle,
-  Play,
-  Square,
-  RotateCcw,
-  Search,
+  Activity, AlertTriangle, Bug, Check, DoorOpen, FlaskConical, Ghost, KeyRound, LockOpen, Pause, Play, Radio, ScanSearch,
+  Search, ShieldAlert, ShieldCheck, Shovel, Square, Trash2, VenetianMask, Waves, X, Zap,
 } from "lucide-react";
-import { useIDSWebSocket } from "./hooks/useIDSWebSocket";
-import { classifyPacket, CATEGORIES } from "./utils/classifier";
-import { resolveService } from "./utils/serviceResolver";
-import "./App.css";
+import { api, useFetched, useOrion } from "./useOrion";
+import { Legend, RankBars, TimeBars } from "./charts";
+import { SkyMap } from "./SkyMap";
+import { SEVERITY, bytes, duration, minute, number, time } from "./format";
 
-const WS_URL = process.env.REACT_APP_WS_URL || "ws://localhost:8000/ws";
-const API_URL = process.env.REACT_APP_API_URL || "http://localhost:8000";
-
-const SEV = {
-  info: {
-    color: "#4ADE80",
-    bg: "rgba(74,222,128,0.1)",
-    label: "Normal",
-    icon: Shield,
-  },
-  suspicious: {
-    color: "#FACC15",
-    bg: "rgba(250,204,21,0.1)",
-    label: "Suspicious",
-    icon: ShieldAlert,
-  },
-  malicious: {
-    color: "#F87171",
-    bg: "rgba(248,113,113,0.12)",
-    label: "Malicious",
-    icon: ShieldOff,
-  },
-};
-
-const SeverityBadge = ({ severity }) => {
-  const cfg = SEV[severity] || SEV.info;
-  return (
-    <span
-      className="sev-badge"
-      style={{ color: cfg.color, background: cfg.bg }}
-    >
-      {cfg.label}
-    </span>
-  );
-};
-
-const ServiceBadge = ({ packet }) => {
-  const svc = resolveService(packet);
-  if (!svc) return <span className="svc-none">—</span>;
-  return (
-    <div className="svc-badge-wrap">
-      <span
-        className="svc-badge"
-        style={{ color: svc.color, borderColor: `${svc.color}44`, background: `${svc.color}14` }}
-        title={svc.domain}
-      >
-        <span className="svc-emoji">{svc.emoji}</span>
-        {svc.name}
-      </span>
-      <span className="svc-domain">{svc.domain}</span>
-    </div>
-  );
-};
-
-const StatCard = ({ icon: Icon, label, value, sub, color, pulse }) => (
-  <div
-    className={`stat-card ${pulse ? "pulse-border" : ""}`}
-    style={{ "--accent": color }}
-  >
-    <div className="stat-icon" style={{ color }}>
-      <Icon size={22} />
-      {pulse && <span className="pulse-dot" style={{ background: color }} />}
-    </div>
-    <div className="stat-body">
-      <div className="stat-value">{value}</div>
-      <div className="stat-label">{label}</div>
-      {sub && <div className="stat-sub">{sub}</div>}
-    </div>
-  </div>
-);
-
-const AlertCard = ({ alert, onAck }) => {
-  const cfg = SEV[alert.severity] || SEV.suspicious;
-  const Icon = cfg.icon;
-  return (
-    <div
-      className={`alert-card alert-${alert.severity} ${alert.is_acknowledged ? "acked" : ""}`}
-    >
-      <div className="alert-header">
-        <Icon size={16} color={cfg.color} />
-        <span className="alert-type" style={{ color: cfg.color }}>
-          {alert.alert_type}
-        </span>
-        <span className="alert-time">
-          {new Date(alert.timestamp).toLocaleTimeString()}
-        </span>
-        {!alert.is_acknowledged && (
-          <button
-            className="ack-btn"
-            onClick={() => onAck(alert.id)}
-            title="Acknowledge"
-          >
-            <CheckCircle size={14} />
-          </button>
-        )}
-      </div>
-      <div className="alert-src">
-        <Globe size={11} /> {alert.src_ip}
-        {alert.dst_ip && (
-          <>
-            <ChevronRight size={11} />
-            {alert.dst_ip}
-          </>
-        )}
-      </div>
-      <div className="alert-desc">{alert.description}</div>
-    </div>
-  );
-};
+const SERIES = [
+  { key: "malicious", name: "Malicious", className: "c-malicious" },
+  { key: "suspicious", name: "Suspicious", className: "c-suspicious" },
+  { key: "info", name: "Normal", className: "c-info" },
+];
 
 export default function App() {
-  const { connected, stats, packets, alerts, packetRate, resetState } =
-    useIDSWebSocket(WS_URL);
-  const [activeTab, setActiveTab] = useState("live");
-  const [categoryFilter, setCategoryFilter] = useState("all");
-  const [severityFilter, setSeverityFilter] = useState("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [localAlerts, setLocalAlerts] = useState([]);
-  const [trafficHistory, setTrafficHistory] = useState([]);
-  const [threatHistory, setThreatHistory] = useState([]);
-  const [isCapturing, setIsCapturing] = useState(true);
+  const orion = useOrion();
+  const { status, stats, alerts, packets, connected, ready } = orion;
+  const [tab, setTab] = useState("overview");
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(null);
+  const [problem, setProblem] = useState(null);
+  const options = useFetched("/options", { scenarios: {}, categories: {} }, [connected]);
 
-  // Fetch initial capture status
+  const mode = status?.mode ?? "simulation";
+  const running = status?.state === "running";
+  const open = alerts.filter((a) => !a.acknowledged).length;
+
+  // A failed switch leaves the old mode running; a capture that died is in status.error.
+  const shown = problem || (status?.error && { ...status.error, title: "Live capture is not running" });
+
+  const run = async (name, path, body, title) => {
+    setBusy(name);
+    setProblem(null);
+    try {
+      await api(path, "POST", body);
+    } catch (e) {
+      setProblem({ ...e, title });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const switchTo = (next, iface) =>
+    run("mode", "/mode", { mode: next, interface: iface ?? null }, `Could not switch to ${next === "live" ? "live capture" : "simulation"}`);
+  const showPackets = (text) => { setQuery(text); setTab("traffic"); };
+
   useEffect(() => {
-    fetch(`${API_URL}/api/status`)
-      .then((res) => res.json())
-      .then((data) => setIsCapturing(data.status === "running"))
-      .catch(() => { });
-  }, []);
+    document.title = open ? `(${open}) ORION` : "ORION";
+  }, [open]);
 
-  // Control handlers
-  const handleStart = async () => {
-    try {
-      await fetch(`${API_URL}/api/control/start`, { method: "POST" });
-      setIsCapturing(true);
-    } catch (e) {
-      console.error("Start failed", e);
-    }
-  };
-
-  const handleStop = async () => {
-    try {
-      await fetch(`${API_URL}/api/control/stop`, { method: "POST" });
-      setIsCapturing(false);
-    } catch (e) {
-      console.error("Stop failed", e);
-    }
-  };
-
-  const handleReset = async () => {
-    // Clear all local UI state immediately
-    resetState();
-    setLocalAlerts([]);
-    setTrafficHistory([]);
-    setThreatHistory([]);
-    // Stop capture if running
-    if (isCapturing) {
-      await fetch(`${API_URL}/api/control/stop`, { method: "POST" }).catch(
-        () => { },
-      );
-    }
-    // Reset backend stats
-    await fetch(`${API_URL}/api/control/reset`, { method: "POST" }).catch(
-      () => { },
+  if (!ready) {
+    return (
+      <div className="waiting">
+        <Belt />
+        <p>Connecting to ORION</p>
+        <small>If this takes more than a few seconds, check that <code>python run.py</code> is still running.</small>
+      </div>
     );
-    // Leave capture stopped — user must press Start manually
-    setIsCapturing(false);
-  };
+  }
 
-  // Classify all packets once
-  const classifiedPackets = useMemo(() => {
-    return packets.map((pkt) => ({
-      ...pkt,
-      category: classifyPacket(pkt).category,
-      service: resolveService(pkt),
-    }));
-  }, [packets]);
-
-  // Filter packets based on category, severity, and search query
-  const filteredPackets = useMemo(() => {
-    return classifiedPackets.filter((pkt) => {
-      if (categoryFilter !== "all" && pkt.category !== categoryFilter)
-        return false;
-      if (severityFilter !== "all" && pkt.severity !== severityFilter)
-        return false;
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
-        const match = [
-          pkt.src_ip,
-          pkt.dst_ip,
-          pkt.protocol,
-          pkt.src_hostname,
-          pkt.dst_hostname,
-          pkt.service?.name,
-          pkt.service?.domain,
-          pkt.category,
-          pkt.severity,
-          pkt.attack_type,
-        ].some((val) => val && String(val).toLowerCase().includes(query));
-        if (!match) return false;
-      }
-      return true;
-    });
-  }, [classifiedPackets, categoryFilter, severityFilter, searchQuery]);
-
-  // Sync alerts
-  useEffect(() => {
-    if (alerts.length > 0) setLocalAlerts(alerts);
-  }, [alerts]);
-
-  // Rolling charts
-  useEffect(() => {
-    if (!stats) return;
-    const ts = new Date().toLocaleTimeString("en", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    setTrafficHistory((prev) => {
-      const next = [
-        ...prev,
-        {
-          time: ts,
-          packets: stats.total_packets,
-          bw: Math.round(stats.bandwidth_bps / 1024),
-        },
-      ];
-      return next.slice(-30);
-    });
-    setThreatHistory((prev) => {
-      const next = [
-        ...prev,
-        {
-          time: ts,
-          normal: stats.info_count,
-          suspicious: stats.suspicious_count,
-          malicious: stats.malicious_count,
-        },
-      ];
-      return next.slice(-30);
-    });
-  }, [stats]);
-
-  const acknowledgeAlert = async (id) => {
-    try {
-      await fetch(`${API_URL}/api/alerts/${id}/acknowledge`, {
-        method: "PATCH",
-      });
-      setLocalAlerts((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, is_acknowledged: true } : a)),
-      );
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const fmtBytes = (b) => {
-    if (!b) return "0 B/s";
-    if (b < 1024) return `${b.toFixed(0)} B/s`;
-    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB/s`;
-    return `${(b / 1024 / 1024).toFixed(2)} MB/s`;
-  };
-
-  const uptime = stats?.uptime_seconds
-    ? `${Math.floor(stats.uptime_seconds / 60)}m ${Math.floor(stats.uptime_seconds % 60)}s`
-    : "—";
-
-  const unackedCount = localAlerts.filter((a) => !a.is_acknowledged).length;
-
-  const protoData =
-    stats?.protocol_distribution &&
-      typeof stats.protocol_distribution === "object"
-      ? Object.entries(stats.protocol_distribution).map(([name, value]) => ({
-        name,
-        value,
-      }))
-      : [];
-  const PROTO_COLORS = [
-    "#38BDF8",
-    "#818CF8",
-    "#4ADE80",
-    "#FACC15",
-    "#F87171",
-    "#FB923C",
-    "#A78BFA",
-    "#34D399",
-  ];
-
+  const off = !connected || !!busy;
   return (
-    <div className="app">
-      <header className="header">
-        <div className="header-left">
-          <div className="logo">
-            <Shield size={28} className="logo-icon" />
-            <div>
-              <span className="logo-title">ORION</span>
-              <span className="logo-sub">Operational Reconnaissance & Intelligent Observation Network</span>
-            </div>
-          </div>
-        </div>
-        <div className="header-center">
-          <nav className="tabs">
-            {[
-              { id: "live", label: "Live Feed", icon: Activity },
-              {
-                id: "alerts",
-                label: "Alerts",
-                icon: AlertTriangle,
-                badge: unackedCount,
-              },
-              { id: "analytics", label: "Analytics", icon: TrendingUp },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                className={`tab ${activeTab === tab.id ? "active" : ""}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <tab.icon size={15} />
-                {tab.label}
-                {tab.badge > 0 && (
-                  <span className="tab-badge">{tab.badge}</span>
-                )}
-              </button>
-            ))}
-          </nav>
-        </div>
-        <div className="header-right">
-          <div className={`conn-status ${connected ? "conn-ok" : "conn-err"}`}>
-            {connected ? <Wifi size={14} /> : <WifiOff size={14} />}
-            <span>{connected ? "Live" : "Reconnecting..."}</span>
-          </div>
+    <div className={`app mode-${mode} ${running ? "" : "halted"}`}>
+      <header>
+        <div className="brand"><Belt /><h1>ORION</h1><small>{status.version}</small></div>
+        <nav aria-label="Views">
+          {[["overview", "Overview"], ["traffic", "Traffic"], ["alerts", "Alerts"], ["analytics", "Analytics"]].map(([id, name]) => (
+            <button key={id} aria-current={tab === id ? "page" : undefined} onClick={() => { setQuery(""); setTab(id); }}>
+              {name}{id === "alerts" && open > 0 && <span className="count">{open}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="controls">
+          {mode === "simulation"
+            ? <AttackMenu disabled={off || !running} scenarios={options.scenarios} onProblem={setProblem} />
+            : <InterfacePicker status={status} disabled={off} onPick={(i) => switchTo("live", i)} />}
+          <ModeSwitch mode={mode} busy={busy === "mode"} disabled={!connected} onSwitch={switchTo} />
+          <span className="divider" />
+          {running
+            ? <button className="icon" data-tip="Stop" aria-label="Stop" disabled={off} onClick={() => run("stop", "/control/stop")}><Square size={17} /></button>
+            : <button className="icon go" data-tip="Start" aria-label="Start" disabled={off} onClick={() => run("start", "/control/start", undefined, "Could not start")}><Play size={17} /></button>}
+          <button className="icon" data-tip="Clear screen" aria-label="Clear screen" disabled={off} onClick={() => run("reset", "/control/reset")}><Trash2 size={17} /></button>
         </div>
       </header>
 
-      {/* Control Bar */}
-      <div className="control-bar">
-        <div className="control-group">
-          <button
-            className={`control-btn ${isCapturing ? "active" : ""}`}
-            onClick={handleStart}
-            disabled={isCapturing}
-            title="Start Capture"
-          >
-            <Play size={16} /> Start
-          </button>
-          <button
-            className={`control-btn ${!isCapturing ? "active" : ""}`}
-            onClick={handleStop}
-            disabled={!isCapturing}
-            title="Stop Capture"
-          >
-            <Square size={16} /> Stop
-          </button>
-          <button
-            className="control-btn reset"
-            onClick={handleReset}
-            title="Reset and Restart"
-          >
-            <RotateCcw size={16} /> Reset
-          </button>
+      <Figures stats={stats} status={status} running={running} />
+
+      {!connected && <div className="notice" role="alert"><AlertTriangle size={18} /><div><strong>Connection lost</strong>
+        <p>Trying to reconnect. The numbers below are from the last update.</p></div></div>}
+      {shown && (
+        <div className="notice" role="alert">
+          <AlertTriangle size={18} />
+          <div><strong>{shown.title || "Something went wrong"}</strong><p>{shown.message} {shown.fix}</p></div>
+          {shown.code === "no_driver" && <a className="button" href="https://npcap.com/#download" target="_blank" rel="noreferrer">Get Npcap</a>}
+          {shown.code === "interface" && mode === "simulation" && <InterfacePicker status={{}} disabled={off} onPick={(i) => switchTo("live", i)} />}
+          {mode === "simulation" && problem && <button onClick={() => switchTo("live")}>Try live again</button>}
+          {problem && <button className="icon" aria-label="Dismiss" onClick={() => setProblem(null)}><X size={16} /></button>}
         </div>
-        <div className="control-status">
-          {isCapturing ? (
-            <span className="capture-on">
-              <Wifi size={12} /> Capturing
-            </span>
-          ) : (
-            <span className="capture-off">
-              <WifiOff size={12} /> Stopped
-            </span>
-          )}
-        </div>
-      </div>
+      )}
 
-      <div className="stat-bar">
-        <StatCard
-          icon={Activity}
-          label="Packets/sec"
-          value={packetRate}
-          color="#38BDF8"
-        />
-        <StatCard
-          icon={Database}
-          label="Total Packets"
-          value={stats?.total_packets?.toLocaleString() || "0"}
-          color="#818CF8"
-        />
-        <StatCard
-          icon={Shield}
-          label="Normal"
-          value={stats?.info_count?.toLocaleString() || "0"}
-          color="#4ADE80"
-        />
-        <StatCard
-          icon={ShieldAlert}
-          label="Suspicious"
-          value={stats?.suspicious_count?.toLocaleString() || "0"}
-          color="#FACC15"
-          pulse={stats?.suspicious_count > 0}
-        />
-        <StatCard
-          icon={ShieldOff}
-          label="Malicious"
-          value={stats?.malicious_count?.toLocaleString() || "0"}
-          color="#F87171"
-          pulse={stats?.malicious_count > 0}
-        />
-        <StatCard
-          icon={Zap}
-          label="Bandwidth"
-          value={fmtBytes(stats?.bandwidth_bps)}
-          color="#FB923C"
-        />
-        <StatCard icon={Clock} label="Uptime" value={uptime} color="#A78BFA" />
-      </div>
-
-      <main className="content">
-        {activeTab === "live" && (
-          <div className="panel-grid">
-            <div className="panel panel-wide">
-              <div className="panel-header">
-                <Eye size={16} />
-                <span>Live Packet Feed</span>
-                <div className="panel-controls">
-                  <div className="search-wrap">
-                    <Search size={14} className="search-icon" />
-                    <input
-                      type="text"
-                      className="filter-input"
-                      placeholder="Search packets..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                    />
-                  </div>
-                  <select
-                    className="filter-select"
-                    value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
-                  >
-                    {CATEGORIES.map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.label}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className="filter-select"
-                    value={severityFilter}
-                    onChange={(e) => setSeverityFilter(e.target.value)}
-                  >
-                    <option value="all">All Severities</option>
-                    <option value="info">Normal</option>
-                    <option value="suspicious">Suspicious</option>
-                    <option value="malicious">Malicious</option>
-                  </select>
-                  <span className="packet-count">
-                    {filteredPackets.length} packets
-                  </span>
-                </div>
-              </div>
-              <div className="table-wrap">
-                {filteredPackets.length === 0 ? (
-                  <div className="empty-state">
-                    <Activity size={32} color="#64748B" />
-                    <p>Waiting for packets...</p>
-                  </div>
-                ) : (
-                  <table className="packet-table">
-                    <thead>
-                      <tr>
-                        <th>Time</th>
-                        <th>Protocol</th>
-                        <th>Source</th>
-                        <th>Destination</th>
-                        <th>Service</th>
-                        <th>Size</th>
-                        <th>Severity</th>
-                        <th>Attack</th>
-                        <th>Category</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredPackets
-                        .slice(-200)
-                        .reverse()
-                        .map((pkt, idx) => (
-                          <tr
-                            key={pkt.id || idx}
-                            className={`pkt-row sev-${pkt.severity}`}
-                          >
-                            <td>
-                              {new Date(pkt.timestamp).toLocaleTimeString()}
-                            </td>
-                            <td>
-                              <span className="proto-tag">{pkt.protocol}</span>
-                            </td>
-                            <td>
-                              <div className="ip-cell">
-                                <span className="mono">
-                                  {pkt.src_ip || "—"}
-                                  <span className="port">
-                                    {pkt.src_port ? `:${pkt.src_port}` : ""}
-                                  </span>
-                                </span>
-                                {pkt.src_hostname && (
-                                  <span className="host-name" title={pkt.src_hostname}>
-                                    {pkt.src_hostname.length > 22
-                                      ? pkt.src_hostname.slice(0, 20) + "…"
-                                      : pkt.src_hostname}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td>
-                              <div className="ip-cell">
-                                <span className="mono">
-                                  {pkt.dst_ip || "—"}
-                                  <span className="port">
-                                    {pkt.dst_port ? `:${pkt.dst_port}` : ""}
-                                  </span>
-                                </span>
-                                {pkt.dst_hostname && (
-                                  <span className="host-name" title={pkt.dst_hostname}>
-                                    {pkt.dst_hostname.length > 22
-                                      ? pkt.dst_hostname.slice(0, 20) + "…"
-                                      : pkt.dst_hostname}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td><ServiceBadge packet={pkt} /></td>
-                            <td>{pkt.packet_size} B</td>
-                            <td>
-                              <SeverityBadge severity={pkt.severity} />
-                            </td>
-                            <td className="attack-cell">
-                              {pkt.attack_type || ""}
-                            </td>
-                            <td className="category-tag">
-                              {pkt.category === "streaming" && pkt.service ? (
-                                <span
-                                  className="streaming-tag"
-                                  style={{ color: pkt.service.color, borderColor: `${pkt.service.color}55`, background: `${pkt.service.color}18` }}
-                                >
-                                  {pkt.service.emoji} {pkt.service.name}
-                                </span>
-                              ) : (
-                                pkt.category
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-
-            <div className="panel panel-narrow">
-              <div className="panel-header">
-                <Bell size={16} />
-                <span>Recent Alerts</span>
-                {unackedCount > 0 && (
-                  <span className="alert-count">{unackedCount} new</span>
-                )}
-              </div>
-              <div className="alerts-scroll">
-                {localAlerts.length === 0 ? (
-                  <div className="empty-state">
-                    <Shield size={32} color="#4ADE80" />
-                    <p>No threats detected</p>
-                  </div>
-                ) : (
-                  localAlerts.map((a, i) => (
-                    <AlertCard
-                      key={a.id || i}
-                      alert={a}
-                      onAck={acknowledgeAlert}
-                    />
-                  ))
-                )}
-              </div>
-            </div>
+      <main>
+        {tab === "overview" && (
+          <div className="overview">
+            <section className="sky">
+              <Headline alerts={alerts} open={open} running={running} />
+              <SkyMap key={mode} packets={packets} running={running} onPick={showPackets} />
+              <div className="head"><h2>Packets per second, last two minutes</h2><Legend series={SERIES} /></div>
+              <TimeBars points={orion.history} slots={120} series={SERIES} height={92} timeLabel={time}
+                label="Packets per second over the last two minutes, by severity" />
+              {stats.dropped > 0 && <p className="warn">Traffic is faster than ORION can read it. {number(stats.dropped)} packets were skipped.</p>}
+            </section>
+            <section className="side"><h2>Latest alerts</h2><AlertList alerts={alerts.slice(0, 20)} onShow={showPackets} /></section>
           </div>
         )}
-
-        {activeTab === "alerts" && (
-          <div className="panel-grid single">
-            <div className="panel full-width">
-              <div className="panel-header">
-                <AlertTriangle size={16} />
-                <span>All Alerts</span>
-                <span className="panel-sub">
-                  {localAlerts.length} total · {unackedCount} unacknowledged
-                </span>
-              </div>
-              <div className="alerts-grid">
-                {localAlerts.length === 0 ? (
-                  <div className="empty-state large">
-                    <Shield size={48} color="#4ADE80" />
-                    <h3>All Clear</h3>
-                    <p>No threats have been detected</p>
-                  </div>
-                ) : (
-                  localAlerts.map((a, i) => (
-                    <AlertCard
-                      key={a.id || i}
-                      alert={a}
-                      onAck={acknowledgeAlert}
-                    />
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab === "analytics" && (
-          <div className="analytics-grid">
-            {trafficHistory.length > 0 && (
-              <div className="panel chart-wide">
-                <div className="panel-header">
-                  <Activity size={16} />
-                  <span>Traffic Timeline</span>
-                </div>
-                <AreaChart width={700} height={200} data={trafficHistory}>
-                  <defs>
-                    <linearGradient id="bwGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#38BDF8" stopOpacity={0.4} />
-                      <stop offset="95%" stopColor="#38BDF8" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="rgba(255,255,255,0.05)"
-                  />
-                  <XAxis
-                    dataKey="time"
-                    tick={{ fill: "#64748B", fontSize: 10 }}
-                  />
-                  <YAxis tick={{ fill: "#64748B", fontSize: 10 }} />
-                  <Tooltip
-                    wrapperStyle={{
-                      background: "#0F172A",
-                      border: "1px solid #1E293B",
-                      color: "#E2E8F0",
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="bw"
-                    stroke="#38BDF8"
-                    fill="url(#bwGrad)"
-                    name="KB/s"
-                    strokeWidth={2}
-                  />
-                </AreaChart>
-              </div>
-            )}
-
-            {threatHistory.length > 0 && (
-              <div className="panel chart-wide">
-                <div className="panel-header">
-                  <ShieldAlert size={16} />
-                  <span>Threat Activity</span>
-                </div>
-                <BarChart
-                  width={700}
-                  height={200}
-                  data={threatHistory.slice(-20)}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="rgba(255,255,255,0.05)"
-                  />
-                  <XAxis
-                    dataKey="time"
-                    tick={{ fill: "#64748B", fontSize: 10 }}
-                  />
-                  <YAxis tick={{ fill: "#64748B", fontSize: 10 }} />
-                  <Tooltip
-                    wrapperStyle={{
-                      background: "#0F172A",
-                      border: "1px solid #1E293B",
-                      color: "#E2E8F0",
-                    }}
-                  />
-                  <Legend />
-                  <Bar
-                    dataKey="normal"
-                    name="Normal"
-                    fill="#4ADE80"
-                    stackId="a"
-                  />
-                  <Bar
-                    dataKey="suspicious"
-                    name="Suspicious"
-                    fill="#FACC15"
-                    stackId="a"
-                  />
-                  <Bar
-                    dataKey="malicious"
-                    name="Malicious"
-                    fill="#F87171"
-                    stackId="a"
-                  />
-                </BarChart>
-              </div>
-            )}
-
-            {protoData.length > 0 && (
-              <div className="panel chart-small">
-                <div className="panel-header">
-                  <Globe size={16} />
-                  <span>Protocol Mix</span>
-                </div>
-                <PieChart width={300} height={200}>
-                  <Pie
-                    data={protoData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={55}
-                    outerRadius={85}
-                    dataKey="value"
-                    nameKey="name"
-                    paddingAngle={3}
-                    label={({ name, percent }) =>
-                      `${name} ${(percent * 100).toFixed(0)}%`
-                    }
-                    labelLine={{ stroke: "#334155" }}
-                  >
-                    {protoData.map((_, i) => (
-                      <Cell
-                        key={i}
-                        fill={PROTO_COLORS[i % PROTO_COLORS.length]}
-                      />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    wrapperStyle={{
-                      background: "#0F172A",
-                      border: "1px solid #1E293B",
-                      color: "#E2E8F0",
-                    }}
-                  />
-                </PieChart>
-              </div>
-            )}
-            <div className="panel chart-small">
-              <div className="panel-header">
-                <Server size={16} />
-                <span>Top Source IPs</span>
-              </div>
-              <div className="ip-list">
-                {(stats?.top_src_ips || []).slice(0, 8).map((item, i) => {
-                  const max = stats?.top_src_ips?.[0]?.count || 1;
-                  const pct = (item.count / max) * 100;
-                  return (
-                    <div key={i} className="ip-row">
-                      <span className="ip-addr">{item.ip}</span>
-                      <div className="ip-bar-wrap">
-                        <div
-                          className="ip-bar"
-                          style={{
-                            width: `${pct}%`,
-                            background: PROTO_COLORS[i % PROTO_COLORS.length],
-                          }}
-                        />
-                      </div>
-                      <span className="ip-count">{item.count}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
+        {tab === "traffic" && <Traffic key={query} initial={query} packets={packets} categories={options.categories} running={running} mode={mode} />}
+        {tab === "alerts" && <Alerts alerts={alerts} open={open} onShow={showPackets} />}
+        {tab === "analytics" && <Analytics stats={stats} history={orion.history} alerts={alerts} mode={mode} />}
       </main>
+    </div>
+  );
+}
+
+/** Orion's belt. */
+const Belt = () => (
+  <svg className="belt" viewBox="0 0 34 20" aria-hidden="true">
+    <circle cx="4" cy="16" r="3" /><circle cx="17" cy="10" r="3.8" /><circle cx="30" cy="4" r="3" />
+  </svg>
+);
+
+function ModeSwitch({ mode, busy, disabled, onSwitch }) {
+  const live = mode === "live";
+  return (
+    <button className="switch" role="switch" aria-checked={live} aria-label="Live capture" aria-busy={busy}
+      data-tip={live ? "Live capture is on. Switch to simulation" : "Simulation is on. Switch to live capture"}
+      disabled={busy || disabled} onClick={() => onSwitch(live ? "simulation" : "live")}>
+      <span className="thumb" />
+      <FlaskConical size={16} className={live ? "" : "on"} />
+      <Radio size={16} className={live ? "on" : ""} />
+    </button>
+  );
+}
+
+const ATTACK_ICONS = {
+  port_scan: ScanSearch, stealth_scan: Ghost, syn_flood: Waves, icmp_flood: Activity, arp_spoof: VenetianMask,
+  brute_force: KeyRound, dns_tunnel: Shovel, dga: Bug, credentials: LockOpen, backdoor: DoorOpen,
+};
+
+function AttackMenu({ scenarios, disabled, onProblem }) {
+  const [shown, setShown] = useState(false);
+  const [sent, setSent] = useState(null);
+  const box = useRef(null);
+
+  useEffect(() => {
+    if (!shown) return;
+    const away = (e) => { if (e.key === "Escape" || (e.type === "pointerdown" && !box.current.contains(e.target))) setShown(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", away);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", away); };
+  }, [shown]);
+
+  const launch = async (id) => {
+    setShown(false);
+    try {
+      await api(`/simulate/${id}`, "POST");
+      setSent(scenarios[id]);
+      setTimeout(() => setSent(null), 2000);
+    } catch (e) {
+      onProblem({ ...e, title: "Could not run the test attack" });
+    }
+  };
+  return (
+    <div className="menu" ref={box}>
+      <button aria-expanded={shown} disabled={disabled} onClick={() => setShown(!shown)}>
+        {sent ? <><Check size={16} />{sent} started</> : <><Zap size={16} />Test an attack</>}
+      </button>
+      {shown && (
+        <ul>
+          {Object.entries(scenarios).map(([id, name]) => {
+            const Icon = ATTACK_ICONS[id] || Zap;
+            return <li key={id}><button onClick={() => launch(id)}><Icon size={17} />{name}</button></li>;
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function InterfacePicker({ status, disabled, onPick }) {
+  const interfaces = useFetched("/interfaces", []);
+  const current = interfaces.find((i) => i.id === status.interface || i.name === status.interface);
+  return (
+    <select aria-label="Network card" value={current?.id ?? ""} disabled={disabled} onChange={(e) => onPick(e.target.value)}>
+      {!current && <option value="" disabled>Choose a network card</option>}
+      {interfaces.map((i) => <option key={i.id} value={i.id}>{i.description}{i.ip ? `, ${i.ip}` : ""}</option>)}
+    </select>
+  );
+}
+
+function Figures({ stats, status, running }) {
+  const simulated = status.mode === "simulation";
+  return (
+    <dl className="figures">
+      <div className="source"><dt>{running ? "Reading" : "Stopped"}</dt>
+        <dd title={simulated ? "Nothing on this screen comes from your network" : "Real packets from your network"}>
+          {simulated ? <FlaskConical size={17} /> : <Radio size={17} />}{simulated ? "Simulated traffic" : "Real traffic"}</dd></div>
+      <div><dt>Packets per second</dt><dd>{number(stats.packets_per_sec)}</dd></div>
+      <div><dt>Data per second</dt><dd>{bytes(stats.bytes_per_sec)}</dd></div>
+      <div><dt>Packets checked</dt><dd>{number(stats.total)}</dd></div>
+      <div className="is-suspicious"><dt>Suspicious</dt><dd>{number(stats.suspicious)}</dd></div>
+      <div className="is-malicious"><dt>Malicious</dt><dd>{number(stats.malicious)}</dd></div>
+      <div><dt>Running for</dt><dd>{duration(stats.uptime)}</dd></div>
+    </dl>
+  );
+}
+
+/** The answer to "am I all right?" in one sentence. */
+function Headline({ alerts, open, running }) {
+  const rank = (a) => (a.severity === "malicious" ? 1000 : 0) + a.score;
+  const worst = alerts.filter((a) => !a.acknowledged).reduce((w, a) => (!w || rank(a) > rank(w) ? a : w), null);
+  const text = !running ? "Not watching right now"
+    : !open ? "All quiet"
+    : `${open} ${open === 1 ? "alert needs" : "alerts need"} a look`;
+  const Icon = open ? ShieldAlert : ShieldCheck;
+  return (
+    <div className={`headline ${open ? `s-${worst.severity}` : ""}`}>
+      <Icon size={30} />
+      <div><h2>{text}</h2>
+        <p>{open ? `Most serious: ${worst.type} at ${time(worst.ts)}` : running ? "No suspicious traffic is waiting for you." : "Press Start to continue."}</p></div>
+    </div>
+  );
+}
+
+function Traffic({ initial, packets, categories, running, mode }) {
+  const [text, setText] = useState(initial);
+  const [category, setCategory] = useState("");
+  const [severity, setSeverity] = useState("");
+  const [frozen, setFrozen] = useState(null);
+  const [selected, setSelected] = useState(null);
+
+  useEffect(() => { setFrozen(null); setSelected(null); }, [mode]);
+
+  const source = frozen ?? packets;
+  const rows = useMemo(() => {
+    const q = text.trim().toLowerCase();
+    return source.filter((p) =>
+      (!category || p.category === category) &&
+      (!severity || (severity === "flagged" ? p.severity !== "info" : p.severity === severity)) &&
+      (!q || [p.src_ip, p.dst_ip, p.src_name, p.dst_name, p.src_port, p.dst_port, p.protocol, p.service, p.info, p.attack_type]
+        .some((v) => v != null && String(v).toLowerCase().includes(q)))
+    ).slice(0, 200);
+  }, [source, text, category, severity]);
+
+  const pick = (p) => {
+    setFrozen((f) => f ?? packets);               // hold still while a packet is being read
+    setSelected((s) => (s?.id === p.id ? null : p));
+  };
+  const filtered = text || category || severity;
+
+  return (
+    <section className="traffic">
+      <div className="filters">
+        <div className="search"><Search size={15} />
+          <input type="search" aria-label="Search packets" placeholder="Address, name, port or service" value={text} onChange={(e) => setText(e.target.value)} /></div>
+        <select aria-label="Severity" value={severity} onChange={(e) => setSeverity(e.target.value)}>
+          <option value="">All severities</option><option value="flagged">Suspicious and malicious</option>
+          <option value="malicious">Malicious only</option><option value="info">Normal only</option>
+        </select>
+        <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option value="">All categories</option>
+          {Object.entries(categories).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+        <button onClick={() => { setFrozen(frozen ? null : packets); setSelected(null); }}>
+          {frozen ? <><Play size={15} />Resume list</> : <><Pause size={15} />Pause list</>}
+        </button>
+      </div>
+      {selected && <Details p={selected} categories={categories} onClose={() => setSelected(null)} />}
+      <div className="table" tabIndex={0} aria-label="Packets">
+        {rows.length ? (
+          <table>
+            <thead><tr><th>Time</th><th>From</th><th>To</th><th>Protocol</th><th>Service</th><th>Details</th><th className="r">Size</th></tr></thead>
+            <tbody>{rows.map((p) => <Row key={p.id} p={p} selected={selected?.id === p.id} onPick={pick} />)}</tbody>
+          </table>
+        ) : (
+          <p className="empty">{filtered ? "No recent packets match these filters." : running ? "Waiting for the first packets." : "Press Start to see packets."}</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+const Row = memo(function Row({ p, selected, onPick }) {
+  return (
+    <tr className={`s-${p.severity} ${selected ? "selected" : ""}`} onClick={() => onPick(p)}>
+      <td className="mono"><button className="plain" aria-label={`Details of packet at ${time(p.ts)}`}>{time(p.ts)}</button></td>
+      <td><Address ip={p.src_ip} port={p.src_port} name={p.src_name} /></td>
+      <td><Address ip={p.dst_ip} port={p.dst_port} name={p.dst_name} /></td>
+      <td>{p.protocol}</td>
+      <td className="clip">{p.service}</td>
+      <td className="clip wide">{p.attack_type ? <b className="tag">{p.attack_type}</b> : p.info}</td>
+      <td className="r mono">{number(p.size)}</td>
+    </tr>
+  );
+}, (a, b) => a.p === b.p && a.selected === b.selected);
+
+const Address = ({ ip, port, name }) => (
+  <span className="address" title={name || undefined}>
+    <span className="mono">{ip}{port != null && <i>:{port}</i>}</span>
+    {name && <small>{name}</small>}
+  </span>
+);
+
+function Details({ p, categories, onClose }) {
+  const facts = [
+    ["Time", new Date(p.ts * 1000).toLocaleString("en-GB")], ["Severity", SEVERITY[p.severity]], ["Attack", p.attack_type],
+    ["From", p.src_ip], ["From name", p.src_name], ["From port", p.src_port], ["From device", p.src_mac],
+    ["To", p.dst_ip], ["To name", p.dst_name], ["To port", p.dst_port], ["To device", p.dst_mac],
+    ["Protocol", p.protocol], ["Carried by", p.transport !== p.protocol ? p.transport : null], ["TCP flags", p.flags], ["TTL", p.ttl],
+    ["Size", `${number(p.size)} bytes`], ["Service", p.service], ["Category", categories[p.category]], ["Contents", p.info],
+  ].filter(([, v]) => v != null && v !== "");
+  return (
+    <div className="details">
+      <button className="icon" aria-label="Close details" onClick={onClose}><X size={16} /></button>
+      <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd className="mono">{v}</dd></div>)}</dl>
+    </div>
+  );
+}
+
+const acknowledge = (id) => api(`/alerts/${id}/acknowledge`, "PATCH").catch(() => {});
+
+function AlertList({ alerts, onShow, empty = "No threats found so far." }) {
+  if (!alerts.length) return <p className="empty">{empty}</p>;
+  return (
+    <ul className="alerts">
+      {alerts.map((a) => (
+        <li key={a.id} className={`s-${a.severity} ${a.acknowledged ? "done" : ""}`}>
+          <div className="head">
+            <strong>{a.type}</strong><span className="sev">{SEVERITY[a.severity]}</span>
+            <time>{time(a.ts)}</time>
+          </div>
+          <p>{a.description}</p>
+          <div className="foot">
+            <span>{number(a.count)} {a.count === 1 ? "packet" : "packets"}, risk {a.score} of 100</span>
+            {(a.src_ip || a.dst_ip) && <button className="icon" data-tip="Show packets" aria-label={`Show packets of ${a.type}`}
+              onClick={() => onShow(a.src_ip || a.dst_ip)}><Search size={15} /></button>}
+            {a.acknowledged ? <span className="acked"><Check size={14} />Acknowledged</span>
+              : <button onClick={() => acknowledge(a.id)}>Acknowledge</button>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Alerts({ alerts, open, onShow }) {
+  const [show, setShow] = useState("all");
+  const list = alerts.filter((a) => show === "all" || (show === "open" ? !a.acknowledged : a.severity === show));
+  return (
+    <section className="all-alerts">
+      <div className="filters">
+        <select aria-label="Show alerts" value={show} onChange={(e) => setShow(e.target.value)}>
+          <option value="all">All alerts</option><option value="open">Not acknowledged</option>
+          <option value="malicious">Malicious only</option><option value="suspicious">Suspicious only</option>
+        </select>
+        <button disabled={!open} onClick={() => api("/alerts/acknowledge-all", "POST").catch(() => {})}><Check size={15} />Acknowledge all</button>
+        <span className="hint">{open} of {alerts.length} not acknowledged</span>
+      </div>
+      <AlertList alerts={list} onShow={onShow} empty={alerts.length ? "No alerts match this filter." : undefined} />
+    </section>
+  );
+}
+
+function Analytics({ stats, history, alerts, mode }) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 15000);
+    return () => clearInterval(t);
+  }, []);
+  const hour = useFetched(`/analytics/timeline?hours=1&mode=${mode}`, [], [tick]);
+  const now = Math.floor(Date.now() / 60000) * 60;
+  const byMinute = new Map(hour.map((m) => [m.ts, m]));
+  const minutes = Array.from({ length: 60 }, (_, i) => {
+    const ts = now - (59 - i) * 60;
+    return byMinute.get(ts) ?? { ts, info: 0, suspicious: 0, malicious: 0 };
+  });
+  const attacks = Object.entries(alerts.reduce((acc, a) => {
+    const row = (acc[a.type] ??= { count: 0, className: "fill c-suspicious" });
+    row.count += 1;
+    if (a.severity === "malicious") row.className = "fill c-malicious";
+    return acc;
+  }, {})).map(([name, r]) => ({ name, ...r })).sort((a, b) => b.count - a.count);
+
+  return (
+    <div className="analytics">
+      <section className="wide">
+        <div className="head"><h2>Packets per minute, last hour</h2><Legend series={SERIES} /></div>
+        <TimeBars points={minutes} slots={60} series={SERIES} height={150} timeLabel={minute} label="Packets per minute over the last hour, by severity" />
+      </section>
+      <section className="wide">
+        <h2>Data per second, last two minutes</h2>
+        <TimeBars points={history} slots={120} height={110} timeLabel={time} format={bytes}
+          series={[{ key: "bytes", name: "Data", className: "c-data" }]} label="Data per second over the last two minutes" />
+      </section>
+      <section><h2>Protocols, by packets</h2><RankBars rows={stats.protocols} empty="No packets yet." /></section>
+      <section><h2>Busiest senders, by packets</h2>
+        <RankBars empty="No packets yet." rows={stats.talkers.map((t) => ({ name: t.ip, note: t.name, title: t.name, count: t.count, mono: true }))} /></section>
+      <section><h2>Attacks, by alerts</h2><RankBars rows={attacks} empty="No threats found so far." /></section>
     </div>
   );
 }

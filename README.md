@@ -1,558 +1,154 @@
-# ORION — Operational Reconnaissance & Intelligent Observation Network
+# ORION: Operational Reconnaissance & Intelligent Observation Network
 
-> A real-time Network Intrusion Detection System (IDS) with a live web dashboard.
+A network intrusion detection system with a live web dashboard. ORION reads network packets, works out which service each one belongs to, and raises an alert when traffic looks like an attack.
 
-ORION watches every packet flowing through your network interface — exactly like Wireshark — analyzes them for threats, and streams everything live to a React dashboard over WebSocket. It recognizes 80+ services (YouTube, WhatsApp, Google Meet, Netflix, Discord, and more), categorizes traffic into 14 types, and fires precise security alerts without noisy false positives.
+A small switch in the header changes the source:
 
-![Live Feed](docs/Dashboard1.png)
-![Alerts](docs/Dashboard2.png)
-![Analytics](docs/Dashboard3.png)
+- **Simulation** (flask icon): a made-up office network with regular attacks. It needs no special permissions.
+- **Live capture** (signal icon): the real packets on your own network card. It needs administrator rights.
 
----
+![Overview](docs/overview.png)
 
-## What is ORION? (Beginner Friendly)
+The overview is a live map. Your devices are in the middle, the internet is around them, and packets travel along the lines. Whatever causes an alert turns into a red or amber diamond. Hover over a point to see only its connections, or click it to list its packets. In simulation, **Test an attack** starts any of ten attacks so you can watch them being caught.
 
-**In plain English:** ORION sits silently in the background and reads all the network traffic on your computer. It figures out *where* each packet is going (YouTube? Discord? Some unknown IP?), *what kind* of traffic it is, and whether it looks like an attack. Everything is shown live in a browser dashboard you can open at `http://localhost:3000`.
+## Start
 
-**What is an IDS?** An Intrusion Detection System watches network traffic and raises an alarm when it sees suspicious patterns — like someone scanning your ports, flooding you with packets, or a device on your network doing something it shouldn't.
-
-**Do I need to be an expert?** No. You need Python, Node.js, and the ability to run a terminal. This guide walks you through every step.
-
----
-
-## Features
-
-| Feature | What it means for you |
-|---------|----------------------|
-| **Live packet capture** | See every network packet in real time, just like Wireshark |
-| **TLS SNI extraction** | Identifies HTTPS websites without decrypting your traffic |
-| **80+ known services** | Recognizes Google, YouTube, WhatsApp, Netflix, Spotify, Discord, Slack, Zoom, GitHub, and more |
-| **14 traffic categories** | Groups traffic into Streaming, Social, VoIP, Gaming, DNS, LAN, and more |
-| **9 threat detectors** | Catches ARP Spoofing, SYN Floods, Port Scans, ICMP Floods, DNS Tunneling, and more |
-| **Zero false-positive design** | Normal LAN traffic (Docker, NTP, mDNS) is never flagged as an attack |
-| **WebSocket live feed** | Sub-100ms streaming — the dashboard updates instantly |
-| **REST API** | Query events, alerts, and stats programmatically |
-| **SQLite persistence** | All packets and alerts are saved locally for later review |
-| **Simulation mode** | Works without root or Scapy — great for UI development or quick demos |
-
----
-
-## Project Structure
-
-```
-ORION_IDS/
-├── backend/                        ← Python server (FastAPI + Scapy)
-│   ├── main.py                     # REST API + WebSocket server entry point
-│   ├── requirements.txt            # Python dependencies
-│   ├── core/
-│   │   ├── capture.py              # Raw packet capture using Scapy
-│   │   ├── detector.py             # Rule-based threat detection engine
-│   │   └── engine.py               # Ties capture → detection → broadcast together
-│   └── db/
-│       └── database.py             # SQLite database models and async session
-│
-└── frontend/                       ← React web dashboard
-    ├── package.json                # JavaScript dependencies
-    └── src/
-        ├── App.jsx                 # Main UI — tabs, packet table, alerts, charts
-        ├── App.css                 # Dark theme stylesheet
-        ├── index.js                # React entry point
-        ├── hooks/
-        │   └── useIDSWebSocket.js  # WebSocket hook with reconnect + throttling
-        └── utils/
-            ├── serviceResolver.js  # 5-tier service identification logic
-            └── classifier.js       # 14-category traffic classifier
-```
-
----
-
-## Quick Start
-
-### Step 0 — Check Prerequisites
-
-You need the following tools installed before you begin:
-
-| Tool | Minimum Version | How to check | Download link |
-|------|----------------|--------------|---------------|
-| **Python** | 3.11+ | `python --version` | [python.org/downloads](https://www.python.org/downloads/) |
-| **pip** | any | `pip --version` | Included with Python |
-| **Node.js** | 18+ | `node --version` | [nodejs.org](https://nodejs.org/) |
-| **npm** | any | `npm --version` | Included with Node.js |
-| **Git** | any | `git --version` | [git-scm.com](https://git-scm.com/downloads) |
-
-> **Windows users:** For live packet capture you need to run the terminal as **Administrator** (right-click the terminal icon → *"Run as Administrator"*). This is the Windows equivalent of `sudo`.
-
-> **Not ready to do all that?** Skip to Step 2b — ORION works in **Simulation Mode** without root/admin or Scapy.
-
----
-
-### Step 1 — Clone the Repository
+You need [Python 3.11 or newer](https://www.python.org/downloads/). Node.js is not needed to run ORION.
 
 ```bash
 git clone https://github.com/Blur141/ORION_IDS.git
 cd ORION_IDS
+python run.py
 ```
 
-You now have the full project on your machine.
+The first run installs what it needs into `backend/.venv`, then opens <http://localhost:8000>. On macOS and Linux the command may be `python3`.
 
----
+### Live capture
 
-### Step 2 — Set Up the Backend (Python)
+| System | What to do |
+|---|---|
+| Windows | Install [Npcap](https://npcap.com) once. Open PowerShell with **Run as administrator**, then `python run.py` |
+| macOS, Linux | `sudo python3 run.py`, then open <http://localhost:8000> yourself |
 
-The backend is a Python server. We use a **virtual environment** (venv) to keep ORION's dependencies isolated from the rest of your system. Think of it as a clean sandbox just for this project.
+Then press the switch. If Npcap was just installed, restart ORION first. If live capture can't start, the dashboard says why and simulation keeps running. ORION never shows simulated packets while the switch says live.
 
-#### 2a — Create the Virtual Environment
+Only capture on networks you own or have permission to monitor.
 
-Open a terminal inside the project root (`ORION_IDS/`):
+### Options
 
-**Windows (Command Prompt or PowerShell):**
-```cmd
-cd backend
-python -m venv .venv
-```
+| Option | Meaning |
+|---|---|
+| `--mode live` | Start in live mode |
+| `--interface NAME` | Network card to read (you can also pick it in the dashboard) |
+| `--port 8001` | Use another port |
+| `--no-browser` | Don't open the dashboard |
+| `--db FILE` | Where to keep history (default: `orion.db`) |
+| `--host 0.0.0.0 --allow-host 192.168.1.5` | Let other computers open the dashboard at that address. ORION has no login, so be careful |
 
-**macOS / Linux:**
-```bash
-cd backend
-python3 -m venv .venv
-```
+### If something looks wrong
 
-This creates a `.venv` folder inside `backend/`. You only need to do this once.
+- **The dashboard looks like an older version:** an older ORION is probably still running. Close its terminal window, then start this one. The version number is next to the ORION name.
+- **Live capture does not start:** run `python run.py --check` (with `sudo` on macOS and Linux). It lists the driver, your rights and the network cards, reads packets for 5 seconds, and says what is missing.
+- **"ORION can't find it on this computer" (Npcap):** install [Npcap](https://npcap.com/#download) with its default settings and restart ORION.
 
----
+## What it detects
 
-#### 2b — Activate the Virtual Environment
+| Alert | Raised when | Severity |
+|---|---|---|
+| SYN Flood | 100 or more connection requests per second to one port | Malicious |
+| ICMP Flood | 50 or more pings per second from one sender to one target | Malicious |
+| Port Scan | 20 ports tried on one device within 30 seconds; malicious from 40 | Suspicious, malicious |
+| Stealth Scan | 5 ports probed with NULL, FIN or Xmas packets | Malicious |
+| Host Sweep | One port tried on 25 local devices within 10 seconds | Suspicious |
+| Brute Force | 15 connections to a login service within 30 seconds | Malicious |
+| ARP Spoofing | A second device claims an address that is in use | Malicious |
+| DNS Tunneling | 15 long, unique names under one domain within 30 seconds; malicious from 40 | Suspicious, malicious |
+| DNS Anomaly | 3 random-looking domains within a minute | Suspicious |
+| Credential Leak | A password or API key sent without encryption | Malicious |
+| Exposed Service | A connection from the internet to a login, database or file-sharing port | Suspicious |
+| Backdoor Port | A connection to a port that malware often uses | Suspicious |
+| Risky Domain, Low TTL | Weak signals worth a look | Suspicious |
 
-You must activate the venv every time you open a new terminal for the backend.
+The limits are in `Thresholds` in [detector.py](backend/orion/detector.py). A whole attack is one alert with a packet count. After 60 quiet seconds, the same attack counts as a new alert.
 
-**Windows (PowerShell):**
-```powershell
-.venv\Scripts\Activate.ps1
-```
+### Limits to know about
 
-**Windows (Command Prompt):**
-```cmd
-.venv\Scripts\activate.bat
-```
+- These are fixed rules. An attacker who goes slowly enough stays below them, and unusual but harmless software can set them off.
+- On a switched network or Wi-Fi you mostly see your own computer's traffic and broadcasts, not everyone's.
+- Encrypted traffic is not decrypted. Site names come from DNS answers and TLS handshakes, so encrypted DNS, QUIC and Encrypted Client Hello can hide them.
+- Every packet that is read gets checked and counted. When traffic is heavy, the list and the saved history hold a sample (up to about 500 packets per second, flagged packets first).
+- ORION raises alerts. It does not block anything.
 
-**macOS / Linux:**
-```bash
-source .venv/bin/activate
-```
-
-After activation your prompt changes to show `(.venv)` at the start — that confirms it's active:
-```
-(.venv) PS C:\...\ORION_IDS\backend>
-```
-
-> **PowerShell execution policy error?** Run this once in PowerShell (as Administrator):
-> ```powershell
-> Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-> ```
-> Then try activating again.
-
----
-
-#### 2c — Install Python Dependencies
-
-With the venv active, install all required packages:
-
-```bash
-pip install -r requirements.txt
-```
-
-You should see pip downloading and installing packages. This also only needs to be done once (or after a `git pull` that adds new dependencies).
-
----
-
-#### 2d — Run the Backend Server
-
-**Linux / macOS** — `sudo` is required for raw packet capture:
-```bash
-sudo .venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-**Windows** — run the terminal as Administrator, then (with venv active):
-```powershell
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-**No admin rights or just want to try the UI?** Run normally — ORION auto-enables Simulation Mode:
-```bash
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-A successful start looks like this:
-```
-INFO:     Started server process [12345]
-INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
-INFO:     Auto-detected interface: Wi-Fi
-INFO:     IDS system ready — live capture mode
-```
-
-> **Simulation Mode:** If ORION can't access the network interface (no admin rights, no Scapy), it automatically generates realistic synthetic traffic so you can explore the full dashboard. A `simulation` badge appears in the top-right corner of the UI — no extra setup needed.
-
-**Leave this terminal open.** The backend must keep running while you use the dashboard.
-
----
-
-### Step 3 — Set Up the Frontend (React)
-
-Open a **second, separate terminal** (keep the backend terminal from Step 2 running).
-
-```bash
-# Navigate to the frontend folder from the project root
-cd ORION_IDS/frontend
-
-# Install all JavaScript dependencies (first time only)
-npm install
-
-# Start the React development server
-npm start
-```
-
-`npm install` downloads packages into a `node_modules/` folder — this takes 1–2 minutes on first run. After that, `npm start` is instant.
-
-Your browser should open automatically at [http://localhost:3000](http://localhost:3000).
-If it doesn't, open it manually — the dashboard connects to the backend on its own.
-
----
-
-### Step 4 — You're Live!
-
-You now have:
-- **Terminal 1** — Backend running on `http://localhost:8000`
-- **Terminal 2** — Frontend running on `http://localhost:3000`
-
-Open [http://localhost:3000](http://localhost:3000) in your browser. The Live Feed tab will start populating with packets immediately. In **live mode** (admin/root) you see your real network traffic. In **simulation mode** you see generated traffic — fully functional for exploring all features.
-
----
-
-### Full Setup at a Glance
+## How it works
 
 ```
-# Terminal 1 — Backend
-git clone https://github.com/Blur141/ORION_IDS.git
-cd ORION_IDS/backend
-python -m venv .venv
-# Windows:  .venv\Scripts\Activate.ps1
-# Mac/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload   # add sudo on Linux/macOS
-
-# Terminal 2 — Frontend
-cd ORION_IDS/frontend
-npm install
-npm start
+ Simulator ----+
+ (raw frames)  |
+               +--> parser --> detectors --> dashboard (WebSocket)
+ Network card -+                       \--> history (SQLite)
+ (raw frames)
 ```
 
----
-
-## Configuration
-
-### Environment Variables (Optional)
-
-If your backend runs on a different host or port, create a `.env` file inside `frontend/`:
-
-```env
-REACT_APP_WS_URL=ws://localhost:8000/ws
-REACT_APP_API_URL=http://localhost:8000
-```
-
-The defaults point to `localhost:8000`, which is correct for local development.
-
----
-
-### Changing the Network Interface
-
-ORION auto-detects your best interface (prefers Wi-Fi over Ethernet, skips virtual adapters). To override it, edit `backend/main.py`:
-
-```python
-# Examples:
-ids_engine = IDSEngine(interface="eth0")   # Linux Ethernet
-ids_engine = IDSEngine(interface="en0")    # macOS Wi-Fi
-ids_engine = IDSEngine(interface="Wi-Fi")  # Windows Wi-Fi
-```
-
-To see all available interfaces on your machine:
-
-```python
-from core.capture import get_available_interfaces
-print(get_available_interfaces())
-```
-
----
-
-### Filtering Noisy Traffic (BPF Filter)
-
-To exclude specific traffic from capture (e.g. hide your own SSH connections):
-
-```python
-# In backend/core/engine.py — find the PacketCapture(...) call
-PacketCapture(interface=best_iface, bpf_filter="not port 22")
-```
-
-BPF (Berkeley Packet Filter) syntax is the same as Wireshark capture filters.
-
----
-
-## How It Works
-
-### Capture Pipeline
+The simulator creates real Ethernet frames, and never marks its own attacks. Both sources use the same parser and the same detectors.
 
 ```
-Your Network Interface  (promiscuous mode — sees all packets)
-         │
-         ▼
-   Scapy sniff()  ──────────────────────── runs in a background thread
-         │
-         ▼
-   _parse_packet()   ← extracts IPs, ports, protocols, DNS, TLS SNI, HTTP
-         │
-         ▼
-   Queue  (buffer of up to 10,000 packets)
-         │
-         ▼
-   process_loop()    ← async consumer that processes the queue
-         │
-         ├──► DetectionEngine.analyze()   → flags severity + attack type
-         │
-         ├──► WebSocket broadcast         → live update to React dashboard
-         │
-         └──► SQLite write                → persistent storage
+run.py                   starts everything
+backend/orion/
+  capture.py             live source (Scapy sockets)
+  simulator.py           simulated source and its attacks
+  frames.py              builds raw frames for the simulator and tests
+  packets.py             frame to dictionary: Ethernet, ARP, IP, TCP, UDP, DNS, TLS, HTTP
+  services.py            known services and categories
+  detector.py            detection rules
+  engine.py              runs the pipeline and switches modes
+  storage.py             SQLite
+  api.py                 REST, WebSocket, and the dashboard files
+  web/                   built dashboard
+backend/tests/           tests
+frontend/                dashboard source (React, Vite)
 ```
 
-### Service Identification (5-Tier)
+## API
 
-For every packet, ORION tries to identify the service in this order:
+Interactive documentation is at <http://localhost:8000/docs>.
 
-1. **TLS SNI** — reads the domain from the raw TLS ClientHello; works for all HTTPS without decryption
-2. **DNS query** — if the packet is a DNS lookup, the queried domain is used directly
-3. **Reverse DNS hostname** — looks up the source/destination IP in the OS resolver cache
-4. **IP prefix** — maps well-known IP ranges (e.g. `142.250.x` → Google, `104.16.x` → Cloudflare)
-5. **Port number** — last resort fallback (port 443 → HTTPS, port 22 → SSH, etc.)
-
-### Traffic Categories
-
-| Category | Examples |
-|----------|---------|
-| Streaming | YouTube, Netflix, Spotify, Twitch, Disney+ |
-| Social | Facebook, Instagram, Twitter/X, Reddit, LinkedIn |
-| VoIP / Video | Google Meet, Zoom, Discord, MS Teams |
-| Messaging | WhatsApp, Telegram, Signal, Slack |
-| Cloud / CDN | AWS, Cloudflare, Akamai, Fastly, iCloud |
-| Web Browsing | Generic HTTPS/HTTP to unknown external IPs |
-| System / OS | Windows Update, Apple telemetry, NTP, analytics |
-| DNS | DNS queries and responses |
-| LAN / Local | ARP, mDNS, SSDP, SMB, Docker internal |
-| Security / VPN | VPN services, PKI/OCSP, IKE |
-| Database | MySQL, PostgreSQL, Redis, MongoDB |
-| Dev Tools | GitHub, SSH, npm, GitLab |
-| Other | Unclassified traffic |
-
-### Threat Detectors
-
-| Detector | What triggers it | Severity |
-|----------|-----------------|----------|
-| **ARP Spoofing** | A device's IP→MAC mapping suddenly changes | Malicious |
-| **SYN Flood** | 100+ SYN packets per second from the same IP | Malicious |
-| **Port Scan** | 20+ unique ports probed from one source | Suspicious / Malicious |
-| **ICMP Flood** | 50+ ICMP packets per second from same IP | Malicious |
-| **DNS Tunneling** | 30+ DNS queries per second from same IP | Suspicious |
-| **DNS Anomaly** | DGA patterns, high-risk TLDs, C2-like keywords | Suspicious |
-| **Credential Leakage** | Plaintext passwords or API keys in HTTP | Malicious |
-| **Brute Force** | 15+ SYNs to an auth port from an external IP | Malicious |
-| **Low TTL Anomaly** | TCP packet with TTL ≤ 3 from an external IP | Suspicious |
-| **Sensitive Port Access** | External connection to backdoor ports | Suspicious / Malicious |
-
-**Why so few false positives?** ORION uses careful rules to avoid noisy alerts:
-- TTL anomaly only fires on TCP — NTP, mDNS, SSDP use TTL=1 on UDP legitimately
-- Port scan skips LAN-to-LAN traffic — SMB, Bonjour, and printer discovery are normal
-- Brute force only fires on external source IPs — local SSH access is expected
-- ARP anomaly ignores Docker virtual MAC prefixes (`02:xx`, `0a:xx`, `52:xx`)
-
----
-
-## Dashboard Guide
-
-### Live Feed Tab
-- Real-time table of every captured packet
-- Columns: time, protocol, source IP, destination IP, service badge, size, severity, attack type, category
-- Search bar filters across all fields instantly
-- Row colors: **yellow border** = suspicious, **red border** = malicious
-
-### Alerts Tab
-- Card grid of all fired security alerts
-- Click **Acknowledge** to mark an alert as reviewed
-- Unacknowledged count shown as a badge on the tab
-
-### Analytics Tab
-- **Traffic Timeline** — rolling bandwidth chart (KB/s over the last 30 samples)
-- **Threat Activity** — stacked bar chart of Normal / Suspicious / Malicious counts
-- **Protocol Mix** — donut chart showing protocol distribution
-- **Top Source IPs** — horizontal bar chart of the most active source IPs
-
----
-
-## REST API Reference
-
-The backend exposes a REST API you can call from any HTTP client (curl, Postman, browser):
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/api/status` | Engine status and live stats |
-| `GET` | `/api/stats` | Packet counts, bandwidth, protocol distribution |
-| `GET` | `/api/events` | Recent network events (filter by severity, protocol, IP) |
-| `GET` | `/api/alerts` | Security alerts (filter by severity, acknowledged) |
-| `PATCH` | `/api/alerts/{id}/acknowledge` | Mark an alert as acknowledged |
-| `GET` | `/api/analytics/timeline` | Severity counts over the last N hours |
-| `POST` | `/api/control/start` | Start packet capture |
-| `POST` | `/api/control/stop` | Stop packet capture |
-| `POST` | `/api/control/reset` | Reset all counters and in-memory buffers |
-| `WS` | `/ws` | Live WebSocket stream |
-
-Interactive API docs are available at [http://localhost:8000/docs](http://localhost:8000/docs) while the backend is running (powered by FastAPI's built-in Swagger UI).
-
-### WebSocket Message Types
-
-```jsonc
-// Server → Client messages
-{ "type": "init",   "data": { "recent_packets": [...], "recent_alerts": [...], "stats": {...} } }
-{ "type": "packet", "data": { "src_ip": "...", "dst_ip": "...", "protocol": "HTTPS", ... } }
-{ "type": "alert",  "data": { "alert_type": "Port Scan", "severity": "suspicious", ... } }
-{ "type": "stats",  "data": { "total_packets": 12400, "bandwidth_bps": 204800, ... } }
-{ "type": "ping" }
-```
-
----
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/status` | Mode, state and counters |
+| POST | `/api/mode` | `{"mode": "live", "interface": null}` or `{"mode": "simulation"}` |
+| POST | `/api/control/start`, `stop`, `reset` | Control the current mode |
+| POST | `/api/simulate/{attack}` | Run a test attack; names are in `/api/options` |
+| GET | `/api/interfaces` | Network cards |
+| GET | `/api/events`, `/api/alerts` | History. Filter with `mode`, `severity`, `limit` and more |
+| PATCH | `/api/alerts/{id}/acknowledge` | Acknowledge one alert |
+| POST | `/api/alerts/acknowledge-all` | Acknowledge everything on screen |
+| GET | `/api/analytics/timeline` | Totals per minute |
+| WS | `/ws` | `init`, `traffic`, `stats` and `state` messages |
 
 ## Development
 
-### Running Without Root (Simulation Mode)
-
-If Scapy is not installed or you don't have admin/root privileges, ORION automatically falls back to generating realistic synthetic traffic. No configuration needed.
-
 ```bash
-# Linux/macOS — no sudo
-uvicorn main:app --reload
+# tests (the live capture test needs Linux and root, and is skipped otherwise)
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest
 
-# Windows — normal (non-admin) terminal
-uvicorn main:app --reload
+# dashboard with instant reload, while run.py is running
+cd frontend
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # updates backend/orion/web
 ```
 
-The dashboard will show a `simulation` badge in the top-right corner.
+To add a service, add a line to `SERVICES` in [services.py](backend/orion/services.py). To add a detector, write a `_my_rule` method in [detector.py](backend/orion/detector.py) that returns a `Finding` or `None`, call it from `analyze` or `_tcp`, and add an attack to the simulator to test it.
 
----
+## Privacy
 
-### Adding a New Service
-
-Edit [frontend/src/utils/serviceResolver.js](frontend/src/utils/serviceResolver.js) and add an entry to `DOMAIN_MAP`:
-
-```javascript
-{ match: ["example.com", "cdn.example.com"], name: "Example", emoji: "🔥", color: "#FF6B6B" },
-```
-
----
-
-### Adding a New Threat Detector
-
-Edit [backend/core/detector.py](backend/core/detector.py) — add a method and register it in `analyze()`:
-
-```python
-def _check_my_attack(self, packet: dict) -> Optional[DetectionResult]:
-    # Your detection logic here
-    return DetectionResult(severity="suspicious", attack_type="My Attack", description="...", score=70.0)
-
-# Then add it to the detectors list inside analyze():
-detectors = [..., self._check_my_attack]
-```
-
----
-
-## Troubleshooting
-
-**"python: command not found" or wrong version**
-→ Make sure Python 3.11+ is installed and on your PATH. On some systems the command is `python3` instead of `python`. Check with `python3 --version`.
-
-**"Scripts\Activate.ps1 cannot be loaded" (Windows PowerShell)**
-→ Run this once in PowerShell as Administrator:
-```powershell
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-```
-Then activate the venv again.
-
-**"No module named scapy" or "No module named fastapi"**
-→ Your virtual environment is probably not active. Look for `(.venv)` at the start of your prompt. If it's missing, run the activate command from Step 2b again, then re-run `pip install -r requirements.txt`.
-
-**Backend doesn't start / "Permission denied" / "Operation not permitted"**
-→ Live packet capture needs elevated privileges. Run the terminal as Administrator (Windows) or use `sudo` before `uvicorn` (Linux/macOS). Alternatively, just run without privileges — ORION will use Simulation Mode automatically.
-
-**Dashboard shows nothing / stuck on "Connecting..."**
-→ The backend must be running *before* you open the frontend. Check Terminal 1 for errors. Make sure nothing else is using port 8000 (`netstat -ano | findstr 8000` on Windows, `lsof -i :8000` on Mac/Linux).
-
-**"npm: command not found"**
-→ Install Node.js from [nodejs.org](https://nodejs.org/). The `npm` command is bundled with it.
-
-**`npm install` fails with EACCES or permission errors (Mac/Linux)**
-→ Never use `sudo npm install`. Instead, fix npm permissions: [docs.npmjs.com/resolving-eacces-permissions](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally).
-
-**Frontend keeps refreshing but no packets appear**
-→ You are in Simulation Mode. Check the badge in the top-right corner of the dashboard. Simulated packets appear a few seconds after startup — this is normal.
-
-**Port 3000 or 8000 already in use**
-→ Another process is occupying the port. Either kill it, or start on a different port:
-```bash
-# Backend on a different port
-uvicorn main:app --port 8001 --reload
-
-# Frontend on a different port
-PORT=3001 npm start        # Mac/Linux
-set PORT=3001 && npm start # Windows CMD
-```
-Remember to update `REACT_APP_API_URL` and `REACT_APP_WS_URL` in `frontend/.env` if you change the backend port.
-
----
-
-## Security & Privacy Notes
-
-- **Root/admin privileges** are required only for live capture. Always run on a machine you trust and own.
-- **No data leaves your machine.** All capture, analysis, and storage is local.
-- **HTTP payloads** are scanned for credential leakage but never stored in full. Only the first 800 bytes are held in memory for detection, never written to the database.
-- **HTTPS / TLS traffic is not decrypted.** ORION only reads the SNI hostname, which is sent in plaintext during the TLS handshake by design.
-
----
-
-## Dependencies
-
-### Backend (Python)
-
-| Package | Purpose |
-|---------|---------|
-| `fastapi` | REST API and WebSocket server |
-| `uvicorn` | ASGI server that runs FastAPI |
-| `sqlalchemy` | Async ORM for database access |
-| `aiosqlite` | Async SQLite driver |
-| `scapy` | Raw packet capture from the network interface |
-
-### Frontend (JavaScript)
-
-| Package | Purpose |
-|---------|---------|
-| `react` | UI framework |
-| `recharts` | Charts (area, bar, pie/donut) |
-| `lucide-react` | Icon set |
-
----
+- Nothing leaves your computer. ORION sends no lookups of its own.
+- Only requests from the dashboard's own address are accepted, so other websites open in your browser can't read captured traffic.
+- Packet contents are checked in memory and never saved. Passwords are never copied into alerts.
+- Addresses, site names and page paths are saved in `orion.db`. Stop ORION and delete the file to erase them.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
-
----
-
-## Acknowledgements
-
-- [Scapy](https://scapy.net/) — the packet capture engine
-- [FastAPI](https://fastapi.tiangolo.com/) — the backend framework
-- [Recharts](https://recharts.org/) — dashboard charts
-- [Lucide](https://lucide.dev/) — dashboard icons
+MIT, see [LICENSE](LICENSE).
